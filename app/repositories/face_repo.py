@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.crypto import decrypt
 from app.models.face import Face
 from app.models.person import Person
 from app.repositories.base import BaseRepository
@@ -86,11 +87,13 @@ class FaceRepository(BaseRepository[Face]):
         # pgvector accepts the bracketed string form for a vector literal.
         query_vec = "[" + ",".join(f"{x:.8f}" for x in embedding) + "]"
         result = await self.session.execute(stmt, {"query_vec": query_vec, "top_k": top_k})
+        # full_name is an encrypted BYTEA column; the raw-SQL path bypasses the
+        # ORM type decryptor, so decrypt the (few) returned names here.
         return [
             SearchRow(
                 face_id=row.face_id,
                 person_id=row.person_id,
-                full_name=row.full_name,
+                full_name=decrypt(bytes(row.full_name)).decode("utf-8"),
                 similarity=float(row.similarity),
             )
             for row in result

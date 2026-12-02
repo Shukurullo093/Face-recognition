@@ -19,8 +19,10 @@ from slowapi.middleware import SlowAPIMiddleware
 
 from app.api.v1.router import api_router
 from app.core.config import settings
+from app.core.crypto import crypto_self_test
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
+from app.core.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
 from app.core.rate_limit import limiter
 from app.db.session import AsyncSessionFactory
 from app.recognition.pipeline import RecognitionPipeline
@@ -34,6 +36,11 @@ log = get_logger(__name__)
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     configure_logging()
     log.info("startup_begin", env=settings.ENVIRONMENT)
+
+    # Fail fast if the encryption keyring is missing/misconfigured — otherwise
+    # the first PII write would 500 and the first read could silently corrupt.
+    crypto_self_test()
+    log.info("crypto_self_test_ok")
 
     # Load ONNX models once (skippable in unit tests via FR_SKIP_MODELS=1).
     if os.getenv("FR_SKIP_MODELS") == "1":
@@ -70,6 +77,12 @@ def create_app() -> FastAPI:
         openapi_url=f"{settings.API_V1_PREFIX}/openapi.json",
         lifespan=lifespan,
     )
+
+    # Security headers on every response + request-id correlation. Added before
+    # the others so RequestContextMiddleware ends up outermost (binds the id
+    # before anything else runs, clears it after).
+    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(RequestContextMiddleware)
 
     # Rate limiting
     app.state.limiter = limiter

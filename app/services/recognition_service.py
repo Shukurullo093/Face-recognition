@@ -6,15 +6,16 @@ Orchestrates the ML pipeline + repositories. Holds no framework (FastAPI) types
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 
 from app.core.config import Settings
-from app.core.exceptions import EntityNotFoundError
+from app.core.exceptions import AuthorizationError, EntityNotFoundError
 from app.core.imaging import make_face_thumbnail
 from app.core.logging import get_logger
 from app.models.face import Face
-from app.models.person import Person
+from app.models.person import ConsentStatus, Person
 from app.models.recognition_log import RecognitionAction
 from app.recognition.pipeline import RecognitionPipeline
 from app.repositories.face_repo import FaceRepository, SearchRow
@@ -57,9 +58,18 @@ class RecognitionService:
         self.client_ip = client_ip
 
     # ---------------- Enrollment ----------------
+    def _guard_consent(self, person: Person) -> None:
+        """Block enrollment of biometric data without consent when required."""
+        if self.settings.REQUIRE_CONSENT and person.consent_status != ConsentStatus.GRANTED:
+            raise AuthorizationError(
+                "consent is required to enroll biometric data for this person "
+                f"(consent_status={person.consent_status.value})"
+            )
+
     async def _enroll(
         self, person: Person, image_bytes: bytes, image_path: str | None
     ) -> FaceRegisterResponse:
+        self._guard_consent(person)
         image = self.pipeline.decode_image(image_bytes)
         result = await self.pipeline.process_single(image)
 
@@ -112,6 +122,36 @@ class RecognitionService:
         if person is None:
             person = await self.persons.add(Person(full_name=full_name))
         return await self._enroll(person, image_bytes, image_path)
+
+    def _default_retention(self) -> datetime | None:
+        days = self.settings.DATA_RETENTION_DAYS
+        return datetime.now(UTC) + timedelta(days=days) if days > 0 else None
+
+    async def enroll_external(
+        self,
+        image_bytes: bytes,
+        full_name: str,
+        external_id: str | None = None,
+        consent_status: ConsentStatus = ConsentStatus.UNKNOWN,
+    ) -> FaceRegisterResponse:
+        """3rd-party (enroll-scoped) enrollment: find-or-create a person by
+        external_id (preferred) or name, applying the default retention horizon."""
+        person: Person | None = None
+        if external_id:
+            person = await self.persons.get_by_external_id(external_id)
+        if person is None:
+            person = await self.persons.get_by_name(full_name)
+        if person is None:
+            person = await self.persons.add(
+                Person(
+                    full_name=full_name,
+                    external_id=external_id,
+                    consent_status=consent_status,
+                    consent_at=datetime.now(UTC) if consent_status == ConsentStatus.GRANTED else None,
+                    retention_until=self._default_retention(),
+                )
+            )
+        return await self._enroll(person, image_bytes, image_path=None)
 
     async def replace_face_image(
         self, face_id: uuid.UUID, image_bytes: bytes, image_path: str | None = None

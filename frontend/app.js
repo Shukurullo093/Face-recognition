@@ -1087,12 +1087,14 @@ VIEWS.apikeys = { title: 'API Keys', render: async (root) => {
   root.innerHTML = `
     <div class="view-grid stagger" style="max-width:900px">
       <div class="panel pad"><div class="brackets"><span></span><span></span><span></span><span></span></div>
-        <p class="kicker" style="margin-bottom:10px">3RD-PARTY 1:N IDENTIFICATION</p>
+        <p class="kicker" style="margin-bottom:10px">3RD-PARTY OAUTH2 CLIENTS (CLIENT-CREDENTIALS)</p>
         <div class="inline">
-          <input id="akName" placeholder="Key name (e.g. partner-acme)">
-          <button class="btn primary" id="akAdd">+ Generate Key</button>
+          <input id="akName" placeholder="Client name (e.g. partner-acme)">
+          <label class="kicker" style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="akScopeIdentify" checked> identify</label>
+          <label class="kicker" style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="akScopeEnroll"> enroll</label>
+          <button class="btn primary" id="akAdd">+ Create Client</button>
         </div>
-        <p class="kicker" style="margin-top:10px">POST multipart <span class="mono accent">/api/v1/external/search</span> with header <span class="mono accent">X-API-Key</span> → returns the top-1 match (or none). Rate-limited per key.</p>
+        <p class="kicker" style="margin-top:10px">Exchange credentials at <span class="mono accent">POST /api/v1/oauth/token</span> (grant_type=client_credentials) → scoped Bearer token → <span class="mono accent">/api/v1/external/search</span> (identify) or <span class="mono accent">/external/enroll</span> (enroll). Scopes, expiry, IP allowlist &amp; quota per client.</p>
       </div>
       <div class="panel"><div class="brackets"><span></span><span></span><span></span><span></span></div>
         <div class="panel-head"><h3>Keys</h3><button class="btn sm ghost" id="akRefresh">↻</button></div>
@@ -1108,13 +1110,14 @@ VIEWS.apikeys = { title: 'API Keys', render: async (root) => {
       const keys = await api('/api-keys');
       if (!keys.length) { $('#akList', root).innerHTML = emptyState('No API keys yet'); return; }
       $('#akList', root).innerHTML = `
-        <table class="table"><thead><tr><th>Name</th><th>Prefix</th><th>Status</th><th>Last used</th><th>Created</th><th></th></tr></thead>
+        <table class="table"><thead><tr><th>Name</th><th>Client ID</th><th>Scopes</th><th>Status</th><th>Expires</th><th>Last used</th><th></th></tr></thead>
         <tbody>${keys.map((k) => `<tr data-id="${k.id}">
           <td style="font-family:var(--sans);font-weight:600">${esc(k.name)}</td>
-          <td class="idcell">${esc(k.prefix)}…</td>
+          <td class="idcell">${esc(k.client_id || k.prefix + '…')}</td>
+          <td class="idcell">${(k.scopes || []).map((s) => `<span class="tag">${esc(s)}</span>`).join(' ') || '—'}</td>
           <td><span class="tag ${k.is_active ? 'ok' : 'fail'}">${k.is_active ? 'active' : 'revoked'}</span></td>
+          <td class="idcell">${k.expires_at ? fmtDate(k.expires_at) : 'never'}</td>
           <td class="idcell">${k.last_used_at ? fmtDate(k.last_used_at, true) : 'never'}</td>
-          <td class="idcell">${fmtDate(k.created_at)}</td>
           <td class="rowact"><button class="iconbtn danger" data-del title="Revoke">${I.trash}</button></td>
         </tr>`).join('')}</tbody></table>`;
       keys.forEach((k) => {
@@ -1129,20 +1132,29 @@ VIEWS.apikeys = { title: 'API Keys', render: async (root) => {
 
   async function addKey() {
     const name = $('#akName', root).value.trim();
-    if (!name) return toast('Missing name', 'Name the key first', 'err');
+    if (!name) return toast('Missing name', 'Name the client first', 'err');
+    const scopes = [];
+    if ($('#akScopeIdentify', root).checked) scopes.push('identify');
+    if ($('#akScopeEnroll', root).checked) scopes.push('enroll');
+    if (!scopes.length) return toast('No scope', 'Select at least one scope', 'err');
     try {
-      const k = await api('/api-keys', { method: 'POST', body: { name } });
+      const k = await api('/api-keys', { method: 'POST', body: { name, scopes } });
       $('#akName', root).value = '';
-      await modal('API Key Created', `
-        <p class="kicker" style="margin-bottom:8px;color:var(--accent)">COPY NOW — SHOWN ONLY ONCE</p>
-        <div class="keybox"><code id="rawkey">${esc(k.key)}</code><button class="btn sm" id="copyKey">Copy</button></div>
-        <p class="kicker" style="margin-top:10px">Use as header: <span class="mono">X-API-Key: ${esc(k.prefix)}…</span></p>`,
+      await modal('OAuth2 Client Created', `
+        <p class="kicker" style="margin-bottom:8px;color:var(--accent)">COPY THE SECRET NOW — SHOWN ONLY ONCE</p>
+        <p class="kicker">Client ID</p>
+        <div class="keybox"><code id="rawcid">${esc(k.client_id)}</code><button class="btn sm" id="copyCid">Copy</button></div>
+        <p class="kicker" style="margin-top:8px">Client Secret</p>
+        <div class="keybox"><code id="rawkey">${esc(k.client_secret)}</code><button class="btn sm" id="copyKey">Copy</button></div>
+        <p class="kicker" style="margin-top:10px">Scopes: <span class="mono accent">${esc((k.scopes || []).join(' '))}</span>. Get a token:<br>
+        <span class="mono">curl -X POST /api/v1/oauth/token -d 'grant_type=client_credentials&amp;client_id=…&amp;client_secret=…'</span></p>`,
         { okText: 'Done', onMount: (body) => {
-          body.querySelector('#copyKey').onclick = () => {
-            navigator.clipboard?.writeText(k.key).then(() => toast('Copied', 'API key in clipboard')).catch(() => {});
-          };
+          body.querySelector('#copyCid').onclick = () =>
+            navigator.clipboard?.writeText(k.client_id).then(() => toast('Copied', 'Client ID copied')).catch(() => {});
+          body.querySelector('#copyKey').onclick = () =>
+            navigator.clipboard?.writeText(k.client_secret).then(() => toast('Copied', 'Client secret copied')).catch(() => {});
         }});
-      toast('Key created', k.name); load();
+      toast('Client created', k.name); load();
     } catch (e) { toast('Create failed', e.message, 'err'); }
   }
 }};

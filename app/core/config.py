@@ -63,6 +63,34 @@ class Settings(BaseSettings):
     RECOGNITION_THRESHOLD: float = 0.35
     MIN_FACE_SIZE: int = 40
 
+    # ---- Encryption at rest (PII + biometric thumbnails) ----
+    # One or more AES-256 keys as "kid:base64key" entries, comma-separated. The
+    # active key id signs new writes; older keys stay loaded so rotated data is
+    # still decryptable. Generate a key:
+    #   python -c "import secrets,base64;print('k1:'+base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"
+    ENCRYPTION_KEYS: str = ""
+    ENCRYPTION_ACTIVE_KID: str = ""
+    # Separate HMAC key for deterministic blind indexes (equality lookups over
+    # encrypted external_id / full_name). MUST differ from the encryption keys.
+    BLIND_INDEX_KEY: str = ""
+
+    # ---- Privacy / data lifecycle ----
+    # Default retention horizon for a person's biometric data, in days. 0 = keep
+    # until explicit erasure. A positive value lets the retention sweep crypto-
+    # shred records past their horizon (GDPR storage-limitation principle).
+    DATA_RETENTION_DAYS: int = 0
+    # When true, enrollment requires consent_status == "granted".
+    REQUIRE_CONSENT: bool = False
+
+    # ---- 3rd-party OAuth2 client-credentials ----
+    # Short-lived bearer tokens minted at /oauth/token for machine clients.
+    OAUTH_TOKEN_EXPIRE_MINUTES: int = 15
+    OAUTH_DEFAULT_SCOPES: str = "identify"  # scopes a client gets if none specified
+
+    # ---- Audit ----
+    # Tamper-evident audit chain. The genesis link hashes against this seed.
+    AUDIT_CHAIN_SEED: str = "genesis"
+
     # ---- Search ----
     SEARCH_TOP_K: int = 10
     HNSW_EF_SEARCH: int = 80
@@ -75,6 +103,11 @@ class Settings(BaseSettings):
     @property
     def redis_enabled(self) -> bool:
         return bool(self.REDIS_URL)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def oauth_default_scopes_list(self) -> list[str]:
+        return [s.strip() for s in self.OAUTH_DEFAULT_SCOPES.split(",") if s.strip()]
 
     @computed_field  # type: ignore[prop-decorator]
     @property

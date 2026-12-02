@@ -1,0 +1,188 @@
+{
+  "meta": {
+    "gpu": "NVIDIA GeForce RTX 5070, 12227 MiB, 590.48.01",
+    "onnxruntime_version": "1.26.0",
+    "requested_providers": [
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "detector_providers_active": [
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "embedder_providers_active": [
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "detector_input_size": 640,
+    "arcface_input_shape": [
+      "None",
+      3,
+      112,
+      112
+    ],
+    "pipeline_load_seconds": 0.36,
+    "iters": 100,
+    "sample_images": [
+      "Akshay Kumar_0.jpg",
+      "Akshay Kumar_1.jpg",
+      "Akshay Kumar_10.jpg",
+      "Akshay Kumar_11.jpg",
+      "Akshay Kumar_12.jpg",
+      "Akshay Kumar_13.jpg",
+      "Akshay Kumar_14.jpg",
+      "Akshay Kumar_15.jpg",
+      "Akshay Kumar_16.jpg",
+      "Akshay Kumar_17.jpg",
+      "Akshay Kumar_18.jpg",
+      "Akshay Kumar_19.jpg"
+    ]
+  },
+  "stages": {
+    "images_used": 12,
+    "detection": {
+      "n": 100,
+      "p50_ms": 5.425,
+      "p95_ms": 5.732,
+      "p99_ms": 6.015,
+      "mean_ms": 5.418,
+      "min_ms": 4.505,
+      "max_ms": 6.172,
+      "throughput_per_s": 184.6
+    },
+    "alignment": {
+      "n": 100,
+      "p50_ms": 0.129,
+      "p95_ms": 0.229,
+      "p99_ms": 0.266,
+      "mean_ms": 0.14,
+      "min_ms": 0.094,
+      "max_ms": 0.274,
+      "throughput_per_s": 7149.6
+    },
+    "embedding": {
+      "n": 100,
+      "p50_ms": 5.135,
+      "p95_ms": 5.235,
+      "p99_ms": 5.259,
+      "mean_ms": 5.113,
+      "min_ms": 4.48,
+      "max_ms": 5.282,
+      "throughput_per_s": 195.6
+    },
+    "full_pipeline": {
+      "n": 100,
+      "p50_ms": 10.312,
+      "p95_ms": 11.878,
+      "p99_ms": 13.92,
+      "mean_ms": 10.403,
+      "min_ms": 7.947,
+      "max_ms": 15.084,
+      "throughput_per_s": 96.1
+    },
+    "python_overhead_ms_mean": -0.268
+  },
+  "embed_batch": {
+    "true_batch_supported": true,
+    "probe_error": null,
+    "input_shape": [
+      "None",
+      3,
+      112,
+      112
+    ],
+    "by_batch_size": {
+      "1": {
+        "mode": "true_onnx_batch",
+        "batch_latency_ms_p50": 5.268,
+        "batch_latency_ms_mean": 5.277,
+        "per_face_ms_mean": 5.277,
+        "faces_per_s": 189.5
+      },
+      "2": {
+        "mode": "true_onnx_batch",
+        "batch_latency_ms_p50": 5.526,
+        "batch_latency_ms_mean": 5.563,
+        "per_face_ms_mean": 2.781,
+        "faces_per_s": 359.5
+      },
+      "4": {
+        "mode": "true_onnx_batch",
+        "batch_latency_ms_p50": 8.197,
+        "batch_latency_ms_mean": 8.127,
+        "per_face_ms_mean": 2.032,
+        "faces_per_s": 492.2
+      },
+      "8": {
+        "mode": "true_onnx_batch",
+        "batch_latency_ms_p50": 11.778,
+        "batch_latency_ms_mean": 11.762,
+        "per_face_ms_mean": 1.47,
+        "faces_per_s": 680.2
+      },
+      "16": {
+        "mode": "true_onnx_batch",
+        "batch_latency_ms_p50": 16.616,
+        "batch_latency_ms_mean": 16.511,
+        "per_face_ms_mean": 1.032,
+        "faces_per_s": 969.1
+      },
+      "32": {
+        "mode": "true_onnx_batch",
+        "batch_latency_ms_p50": 33.157,
+        "batch_latency_ms_mean": 33.1,
+        "per_face_ms_mean": 1.034,
+        "faces_per_s": 966.8
+      }
+    }
+  },
+  "pgvector_search": {
+    "gallery_active_rows": 2607,
+    "by_ef_search": {
+      "40": {
+        "n": 50,
+        "p50_ms": 0.465,
+        "p95_ms": 0.644,
+        "p99_ms": 0.682,
+        "mean_ms": 0.436,
+        "min_ms": 0.208,
+        "max_ms": 0.682,
+        "throughput_per_s": 2292.7,
+        "top1_sim": 1.0
+      },
+      "80": {
+        "n": 50,
+        "p50_ms": 0.528,
+        "p95_ms": 0.711,
+        "p99_ms": 0.768,
+        "mean_ms": 0.533,
+        "min_ms": 0.36,
+        "max_ms": 0.768,
+        "throughput_per_s": 1876.0,
+        "top1_sim": 1.0
+      },
+      "160": {
+        "n": 50,
+        "p50_ms": 0.662,
+        "p95_ms": 0.939,
+        "p99_ms": 0.979,
+        "mean_ms": 0.666,
+        "min_ms": 0.432,
+        "max_ms": 0.979,
+        "throughput_per_s": 1501.2,
+        "top1_sim": 1.0
+      },
+      "320": {
+        "n": 50,
+        "p50_ms": 1.215,
+        "p95_ms": 1.486,
+        "p99_ms": 1.619,
+        "mean_ms": 1.213,
+        "min_ms": 0.929,
+        "max_ms": 1.619,
+        "throughput_per_s": 824.5,
+        "top1_sim": 1.0
+      }
+    }
+  }
+}
