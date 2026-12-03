@@ -40,6 +40,7 @@ const I = {
   edit:   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l3 3"/></svg>',
   trash:  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>',
   swap:   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 9h13l-3-3M20 15H7l3 3"/></svg>',
+  shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l7 3v5c0 4.5-3 7.6-7 9-4-1.4-7-4.5-7-9V6z"/><path d="m9 12 2 2 4-4"/></svg>',
 };
 
 // ---------- nav config ----------
@@ -57,7 +58,8 @@ const NAV = [
     { id: 'logs',    label: 'Audit Log',   icon: 'log',    role: 'viewer' },
   ]},
   { group: 'Access', items: [
-    { id: 'apikeys', label: 'API Keys', icon: 'key', role: 'admin' },
+    { id: 'apikeys',  label: 'API Keys', icon: 'key', role: 'admin' },
+    { id: 'security', label: 'Security Audit', icon: 'shield', role: 'admin' },
   ]},
 ];
 
@@ -802,20 +804,23 @@ VIEWS.persons = { title: 'Persons', render: async (root) => {
       const list = $('#pList', root); if (!list) return;   // navigated away
       if (!ppl.length) { list.innerHTML = emptyState('No persons registered'); return; }
       list.innerHTML = `
-        <table class="table"><thead><tr><th>Name</th><th>External ID</th><th>ID</th><th>Status</th><th>Created</th>${canEdit ? '<th></th>' : ''}</tr></thead>
+        <table class="table"><thead><tr><th>Name</th><th>External ID</th><th>ID</th><th>Status</th><th>Consent</th><th>Created</th>${canEdit ? '<th></th>' : ''}</tr></thead>
         <tbody>${ppl.map((p) => `<tr data-id="${p.id}">
           <td style="font-family:var(--sans);font-weight:600">${esc(p.full_name)}</td>
           <td class="idcell">${esc(p.external_id || '—')}</td>
           <td class="idcell">${shortId(p.id)}</td>
           <td><span class="tag ${p.is_active ? 'ok' : 'fail'}">${p.is_active ? 'active' : 'inactive'}</span></td>
+          <td><span class="tag ${CONSENT_TAG[p.consent_status] || 'reg'}">${esc(p.consent_status || 'unknown')}</span></td>
           <td class="idcell">${fmtDate(p.created_at)}</td>
           ${canEdit ? `<td class="rowact">
+            <button class="iconbtn" data-consent title="Consent">${I.shield}</button>
             <button class="iconbtn" data-edit title="Edit">${I.edit}</button>
-            <button class="iconbtn danger" data-del title="Delete">${I.trash}</button></td>` : ''}
+            <button class="iconbtn danger" data-del title="Erase (right to be forgotten)">${I.trash}</button></td>` : ''}
         </tr>`).join('')}</tbody></table>`;
       if (canEdit) ppl.forEach((p) => {
         const tr = $(`tr[data-id="${p.id}"]`, list);
         if (!tr) return;
+        tr.querySelector('[data-consent]').onclick = () => setConsent(p);
         tr.querySelector('[data-edit]').onclick = () => editPerson(p);
         tr.querySelector('[data-del]').onclick = () => delPerson(p);
       });
@@ -840,10 +845,33 @@ VIEWS.persons = { title: 'Persons', render: async (root) => {
     } catch (e) { toast('Update failed', e.message, 'err'); }
   }
 
+  async function setConsent(p) {
+    const body = await modal('Consent — ' + p.full_name, `
+      <div class="form-row"><label>Consent status</label>
+        <select id="cStatus">
+          <option value="granted">granted</option>
+          <option value="withheld">withheld</option>
+          <option value="withdrawn">withdrawn</option>
+          <option value="unknown">unknown</option>
+        </select></div>
+      <div class="form-row"><label>Reference (consent form / document id)</label>
+        <input id="cRef" placeholder="e.g. consent-form-42"></div>
+      <p class="kicker">With <span class="mono accent">REQUIRE_CONSENT=true</span>, enrollment is refused unless consent is <span class="mono">granted</span>.</p>`,
+      { okText: 'Save consent', onMount: (b) => { b.querySelector('#cStatus').value = p.consent_status || 'unknown'; } });
+    if (!body) return;
+    try {
+      await api(`/persons/${p.id}/consent`, { method: 'PATCH', body: {
+        consent_status: $('#cStatus', body).value,
+        consent_reference: $('#cRef', body).value.trim() || null,
+      }});
+      toast('Consent updated', p.full_name); loadPersons();
+    } catch (e) { toast('Failed', e.message, 'err'); }
+  }
+
   async function delPerson(p) {
-    if (!await confirmDanger(`Delete "${p.full_name}" and ALL their enrolled faces? This cannot be undone.`)) return;
-    try { await api(`/persons/${p.id}`, { method: 'DELETE' }); toast('Deleted', p.full_name); loadPersons(); }
-    catch (e) { toast('Delete failed', e.message, 'err'); }
+    if (!await confirmDanger(`Erase "${p.full_name}" (right to be forgotten)?\n\nThis crypto-shreds every enrolled face and overwrites the encrypted PII with a tombstone. The record is kept only as a non-identifying id for audit history. This cannot be undone.`)) return;
+    try { await api(`/persons/${p.id}`, { method: 'DELETE' }); toast('Erased', p.full_name); loadPersons(); }
+    catch (e) { toast('Erase failed', e.message, 'err'); }
   }
 }};
 
@@ -1081,7 +1109,76 @@ VIEWS.logs = { title: 'Audit Log', render: async (root) => {
 }};
 
 // ============================================================================
-// VIEW: API KEYS (admin) — 3rd-party 1:N access
+// VIEW: SECURITY AUDIT (admin) — tamper-evident hash-chained audit trail
+// ============================================================================
+VIEWS.security = { title: 'Security Audit', render: async (root) => {
+  root.innerHTML = `
+    <div class="view-grid stagger">
+      <div class="panel pad"><div class="brackets"><span></span><span></span><span></span><span></span></div>
+        <p class="kicker" style="margin-bottom:10px">HASH-CHAIN INTEGRITY</p>
+        <div class="inline" style="align-items:center">
+          <div id="secVerify" class="kicker" style="flex:1">Checking chain integrity…</div>
+          <button class="btn sm" id="secVerifyBtn">↻ Verify chain</button>
+          <button class="btn sm ghost" id="secExport">⭳ Export NDJSON</button>
+        </div>
+        <p class="kicker" style="margin-top:10px">Every security-relevant action is chained: <span class="mono accent">hash = SHA-256(prev_hash ‖ fields)</span>. Editing or deleting any past row breaks the chain and is reported below. Export streams the full chain for off-box SIEM archival.</p>
+      </div>
+      <div class="panel"><div class="brackets"><span></span><span></span><span></span><span></span></div>
+        <div class="panel-head"><h3>Tamper-Evident Audit Trail</h3>
+          <div class="inline" style="gap:8px">
+            <input id="secAction" placeholder="action filter (e.g. client.create)" style="width:210px">
+            <select id="secOutcome" style="width:140px"><option value="">all outcomes</option><option value="success">success</option><option value="denied">denied</option><option value="failure">failure</option></select>
+            <select id="secLimit" style="width:110px"><option value="100">last 100</option><option value="200">last 200</option><option value="500">last 500</option></select>
+            <button class="btn sm ghost" id="secRefresh">↻</button>
+          </div></div>
+        <div class="panel-body" id="secBody"><div class="empty"><span class="spin"></span></div></div>
+      </div>
+    </div>`;
+  $('#secVerifyBtn', root).onclick = verify;
+  $('#secExport', root).onclick = exportNdjson;
+  $('#secRefresh', root).onclick = loadEvents;
+  $('#secLimit', root).addEventListener('change', loadEvents);
+  $('#secOutcome', root).addEventListener('change', loadEvents);
+  $('#secAction', root).addEventListener('keydown', (e) => { if (e.key === 'Enter') loadEvents(); });
+  verify(); loadEvents();
+
+  async function verify() {
+    const box = $('#secVerify', root); if (!box) return;
+    box.textContent = 'Checking chain integrity…';
+    try {
+      const r = await api('/audit/verify');
+      box.innerHTML = r.ok
+        ? `<span class="tag ok">CHAIN INTACT</span> ${r.checked} event${r.checked === 1 ? '' : 's'} verified`
+        : `<span class="tag fail">TAMPER DETECTED</span> broken at seq ${r.broken_seq}${r.detail ? ' — ' + esc(r.detail) : ''}`;
+    } catch (e) { box.innerHTML = `<span class="tag fail">VERIFY FAILED</span> ${esc(e.message)}`; }
+  }
+
+  async function loadEvents() {
+    const body = $('#secBody', root); if (!body) return;
+    const q = new URLSearchParams({ limit: $('#secLimit', root).value });
+    const act = $('#secAction', root).value.trim(); if (act) q.set('action', act);
+    const out = $('#secOutcome', root).value; if (out) q.set('outcome', out);
+    try {
+      const evs = await api('/audit/events?' + q.toString());
+      body.innerHTML = evs.length ? auditTable(evs) : emptyState('No audit events match');
+    } catch (e) { body.innerHTML = emptyState(e.message); }
+  }
+
+  async function exportNdjson() {
+    try {
+      const res = await fetch(S.api + '/audit/export', { headers: { Authorization: 'Bearer ' + S.token } });
+      if (!res.ok) throw new Error('Export failed (' + res.status + ')');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = 'audit_export.ndjson';
+      document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+      toast('Exported', 'audit_export.ndjson downloaded');
+    } catch (e) { toast('Export failed', e.message, 'err'); }
+  }
+}};
+
+// ============================================================================
+// VIEW: API KEYS (admin) — 3rd-party OAuth2 clients
 // ============================================================================
 VIEWS.apikeys = { title: 'API Keys', render: async (root) => {
   root.innerHTML = `
@@ -1096,14 +1193,42 @@ VIEWS.apikeys = { title: 'API Keys', render: async (root) => {
         </div>
         <p class="kicker" style="margin-top:10px">Exchange credentials at <span class="mono accent">POST /api/v1/oauth/token</span> (grant_type=client_credentials) → scoped Bearer token → <span class="mono accent">/api/v1/external/search</span> (identify) or <span class="mono accent">/external/enroll</span> (enroll). Scopes, expiry, IP allowlist &amp; quota per client.</p>
       </div>
+      <div class="panel pad"><div class="brackets"><span></span><span></span><span></span><span></span></div>
+        <p class="kicker" style="margin-bottom:10px">TOKEN TESTER — exchange credentials for a scoped token</p>
+        <div class="inline">
+          <input id="ttCid" placeholder="client_id (frc_…)">
+          <input id="ttSecret" type="password" placeholder="client_secret (frcs_…)">
+          <input id="ttScope" placeholder="scope (optional)" style="flex:.6">
+          <button class="btn" id="ttGet">Get token</button>
+        </div>
+        <div id="ttOut" class="kicker" style="margin-top:10px"></div>
+      </div>
       <div class="panel"><div class="brackets"><span></span><span></span><span></span><span></span></div>
-        <div class="panel-head"><h3>Keys</h3><button class="btn sm ghost" id="akRefresh">↻</button></div>
+        <div class="panel-head"><h3>Clients</h3><button class="btn sm ghost" id="akRefresh">↻</button></div>
         <div class="panel-body" id="akList"><div class="empty"><span class="spin"></span></div></div>
       </div>
     </div>`;
   $('#akAdd', root).onclick = addKey;
   $('#akRefresh', root).onclick = load;
+  $('#ttGet', root).onclick = getToken;
   await load();
+
+  async function getToken() {
+    const cid = $('#ttCid', root).value.trim(), sec = $('#ttSecret', root).value.trim();
+    if (!cid || !sec) return toast('Missing', 'Enter client_id and client_secret', 'err');
+    const form = new URLSearchParams({ grant_type: 'client_credentials', client_id: cid, client_secret: sec });
+    const sc = $('#ttScope', root).value.trim(); if (sc) form.set('scope', sc);
+    const out = $('#ttOut', root); out.textContent = 'Requesting…';
+    // Raw fetch (not api()) so a 401 from a bad secret does NOT log the admin out.
+    try {
+      const res = await fetch(S.api + '/oauth/token', { method: 'POST', body: form });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) { out.innerHTML = `<span class="tag fail">${res.status}</span> ${esc(data?.error?.message || data?.detail || res.statusText)}`; return; }
+      out.innerHTML = `<span class="tag ok">200</span> scope=<span class="mono accent">${esc(data.scope)}</span> · expires_in=${data.expires_in}s
+        <div class="keybox" style="margin-top:8px"><code>${esc(data.access_token)}</code><button class="btn sm" id="ttCopy">Copy</button></div>`;
+      out.querySelector('#ttCopy').onclick = () => navigator.clipboard?.writeText(data.access_token).then(() => toast('Copied', 'Token copied')).catch(() => {});
+    } catch (e) { out.innerHTML = `<span class="tag fail">network</span> ${esc(e.message)}`; }
+  }
 
   async function load() {
     try {
@@ -1118,16 +1243,82 @@ VIEWS.apikeys = { title: 'API Keys', render: async (root) => {
           <td><span class="tag ${k.is_active ? 'ok' : 'fail'}">${k.is_active ? 'active' : 'revoked'}</span></td>
           <td class="idcell">${k.expires_at ? fmtDate(k.expires_at) : 'never'}</td>
           <td class="idcell">${k.last_used_at ? fmtDate(k.last_used_at, true) : 'never'}</td>
-          <td class="rowact"><button class="iconbtn danger" data-del title="Revoke">${I.trash}</button></td>
+          <td class="rowact">
+            <button class="iconbtn" data-edit title="Edit scopes / limits">${I.edit}</button>
+            <button class="iconbtn" data-rotate title="Rotate secret">${I.swap}</button>
+            <button class="iconbtn danger" data-del title="Revoke">${I.trash}</button></td>
         </tr>`).join('')}</tbody></table>`;
       keys.forEach((k) => {
-        $(`tr[data-id="${k.id}"] [data-del]`, $('#akList', root)).onclick = async () => {
-          if (!await confirmDanger(`Revoke API key "${k.name}"? Callers using it will be denied immediately.`)) return;
+        const tr = $(`tr[data-id="${k.id}"]`, $('#akList', root)); if (!tr) return;
+        tr.querySelector('[data-edit]').onclick = () => editClient(k);
+        tr.querySelector('[data-rotate]').onclick = () => rotateClient(k);
+        tr.querySelector('[data-del]').onclick = async () => {
+          if (!await confirmDanger(`Revoke client "${k.name}"? Callers using it will be denied immediately. The record is kept (soft-revoke) for audit.`)) return;
           try { await api(`/api-keys/${k.id}`, { method: 'DELETE' }); toast('Revoked', k.name); load(); }
           catch (e) { toast('Revoke failed', e.message, 'err'); }
         };
       });
     } catch (e) { $('#akList', root).innerHTML = emptyState(e.message); }
+  }
+
+  async function editClient(k) {
+    const body = await modal('Edit Client — ' + k.name, `
+      <div class="form-row"><label>Scopes</label>
+        <div class="inline" style="gap:14px">
+          <label class="kicker" style="display:flex;align-items:center;gap:5px;flex:none"><input type="checkbox" id="eIdentify"> identify</label>
+          <label class="kicker" style="display:flex;align-items:center;gap:5px;flex:none"><input type="checkbox" id="eEnroll"> enroll</label>
+        </div></div>
+      <div class="form-row"><label>Status</label>
+        <select id="eActive"><option value="true">active</option><option value="false">revoked</option></select></div>
+      <div class="form-row"><label>Expires at (ISO 8601, blank = never)</label><input id="eExp" placeholder="2026-12-31T23:59:59Z"></div>
+      <div class="form-row"><label>IP allowlist (comma-separated CIDR, blank = any)</label><input id="eIp" placeholder="10.0.0.0/8, 192.168.1.5"></div>
+      <div class="form-row"><label>Rate limit (e.g. 60/minute, blank = default)</label><input id="eRate" placeholder="60/minute"></div>
+      <div class="form-row"><label>Daily quota (blank = unlimited)</label><input id="eQuota" type="number" min="1"></div>`,
+      { okText: 'Save', onMount: (b) => {
+        b.querySelector('#eIdentify').checked = (k.scopes || []).includes('identify');
+        b.querySelector('#eEnroll').checked = (k.scopes || []).includes('enroll');
+        b.querySelector('#eActive').value = k.is_active ? 'true' : 'false';
+        if (k.expires_at) b.querySelector('#eExp').value = k.expires_at;
+        b.querySelector('#eIp').value = (k.ip_allowlist || []).join(', ');
+        if (k.rate_limit) b.querySelector('#eRate').value = k.rate_limit;
+        if (k.daily_quota != null) b.querySelector('#eQuota').value = k.daily_quota;
+      }});
+    if (!body) return;
+    const scopes = [];
+    if ($('#eIdentify', body).checked) scopes.push('identify');
+    if ($('#eEnroll', body).checked) scopes.push('enroll');
+    if (!scopes.length) return toast('No scope', 'Select at least one scope', 'err');
+    const exp = $('#eExp', body).value.trim();
+    const quota = $('#eQuota', body).value.trim();
+    try {
+      await api(`/api-keys/${k.id}`, { method: 'PATCH', body: {
+        scopes,
+        is_active: $('#eActive', body).value === 'true',
+        expires_at: exp || null,
+        ip_allowlist: $('#eIp', body).value.split(',').map((s) => s.trim()).filter(Boolean),
+        rate_limit: $('#eRate', body).value.trim() || null,
+        daily_quota: quota ? parseInt(quota, 10) : null,
+      }});
+      toast('Saved', k.name); load();
+    } catch (e) { toast('Update failed', e.message, 'err'); }
+  }
+
+  async function rotateClient(k) {
+    if (!await confirmDanger(`Rotate the secret for "${k.name}"? The current secret stops working immediately — update the client with the new one.`)) return;
+    try {
+      const c = await api(`/api-keys/${k.id}/rotate`, { method: 'POST' });
+      await modal('Secret Rotated — ' + k.name, `
+        <p class="kicker" style="margin-bottom:8px;color:var(--accent)">COPY THE NEW SECRET NOW — SHOWN ONLY ONCE</p>
+        <p class="kicker">Client ID</p>
+        <div class="keybox"><code>${esc(c.client_id)}</code></div>
+        <p class="kicker" style="margin-top:8px">New Client Secret</p>
+        <div class="keybox"><code>${esc(c.client_secret)}</code><button class="btn sm" id="copyRot">Copy</button></div>`,
+        { okText: 'Done', onMount: (b) => {
+          b.querySelector('#copyRot').onclick = () =>
+            navigator.clipboard?.writeText(c.client_secret).then(() => toast('Copied', 'New secret copied')).catch(() => {});
+        }});
+      load();
+    } catch (e) { toast('Rotate failed', e.message, 'err'); }
   }
 
   async function addKey() {
@@ -1161,6 +1352,19 @@ VIEWS.apikeys = { title: 'API Keys', render: async (root) => {
 
 // ---------- shared renderers ----------
 const ACTION_TAG = { register: 'reg', verify: 'ok', search: 'ok', import: 'amber' };
+const CONSENT_TAG = { granted: 'ok', withdrawn: 'fail', withheld: 'amber', unknown: 'reg' };
+const OUTCOME_TAG = { success: 'ok', denied: 'amber', failure: 'fail', error: 'fail' };
+function auditTable(evs) {
+  return `<table class="table"><thead><tr><th>#</th><th>Time</th><th>Actor</th><th>Action</th><th>Resource</th><th>Outcome</th><th>IP</th></tr></thead>
+    <tbody>${evs.map((e) => `<tr title="request_id: ${esc(e.request_id || '—')}">
+      <td class="idcell">${e.seq}</td>
+      <td class="idcell">${fmtDate(e.occurred_at, true)}</td>
+      <td class="idcell">${esc(e.actor_id || e.actor_type || '—')}${e.actor_role ? ` <span class="tag reg">${esc(e.actor_role)}</span>` : ''}</td>
+      <td><span class="tag reg">${esc(e.action)}</span></td>
+      <td class="idcell">${esc(e.resource_type || '—')}${e.resource_id ? ' ' + shortId(e.resource_id) : ''}</td>
+      <td><span class="tag ${OUTCOME_TAG[e.outcome] || 'reg'}">${esc(e.outcome)}</span></td>
+      <td class="idcell">${esc(e.client_ip || '—')}</td></tr>`).join('')}</tbody></table>`;
+}
 function logsTable(logs) {
   return `<table class="table"><thead><tr><th>Time</th><th>Action</th><th>Result</th><th>Similarity</th><th>Person</th><th>Operator</th></tr></thead>
     <tbody>${logs.map((l) => `<tr>
