@@ -1,0 +1,47 @@
+[Unit]
+Description=SENTINEL face-recognition API (uvicorn)
+# Start only after the network is up and the local Postgres is ready.
+After=network-online.target postgresql.service
+Wants=network-online.target
+# If Postgres runs on this host, require it; drop this line for a remote DB.
+Requires=postgresql.service
+
+[Service]
+Type=simple
+# Run as the unprivileged owner of the project tree (NOT root).
+User=user
+Group=user
+
+# Project root — pydantic-settings reads ./.env relative to this directory,
+# and the ONNX models are referenced as ./models/*.onnx, so WorkingDirectory
+# MUST be the project root.
+WorkingDirectory=/var/www/sentinel
+
+# Single uvicorn worker on purpose:
+#   * the GPU models load once into this process (~2-3 GB VRAM); every extra
+#     worker would load them again,
+#   * without Redis the rate-limiter windows and the import job-store live
+#     in-process, so multiple workers would not share state.
+# For multi-worker scaling, first set REDIS_URL, then add --workers N.
+ExecStart=/var/www/sentinel/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8080
+
+# Restart on crash; give slow GPU warm-up room before systemd calls it failed.
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=120
+
+# Logs go to the journal (journalctl -u sentinel).
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sentinel
+
+# --- Light hardening (safe for a bare-metal GPU service) ---
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+# The app writes nothing outside its own tree by default; widen if you add
+# an upload/export dir elsewhere.
+ReadWritePaths=/var/www/sentinel
+
+[Install]
+WantedBy=multi-user.target
