@@ -7,6 +7,9 @@ python-multipart==0.0.20
 
 # ---- Auth / Security ----
 python-jose[cryptography]==3.3.0
+# AES-256-GCM envelope encryption of PII + biometric thumbnails at rest, and
+# HMAC blind indexes (app/core/crypto.py). Pinned explicitly (also a jose extra).
+cryptography>=43,<51
 passlib==1.7.4
 # Pinned: passlib 1.7.4 is incompatible with bcrypt>=4.1 (backend version detection).
 bcrypt==4.0.1

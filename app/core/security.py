@@ -78,3 +78,41 @@ def generate_api_key() -> tuple[str, str, str]:
 
 def hash_api_key(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+# ---- OAuth2 client-credentials (3rd-party) ----
+CLIENT_ID_PREFIX = "frc_"
+CLIENT_SECRET_PREFIX = "frcs_"
+
+
+def generate_client_credentials() -> tuple[str, str, str, str]:
+    """Return (client_id, client_secret, secret_hash, display_prefix).
+
+    The client_id is public; the secret is shown once and only its hash stored.
+    """
+    client_id = CLIENT_ID_PREFIX + secrets.token_urlsafe(16)
+    secret = CLIENT_SECRET_PREFIX + secrets.token_urlsafe(32)
+    return client_id, secret, hash_api_key(secret), secret[:12]
+
+
+def create_client_token(
+    client_id: str, scopes: list[str], expires_minutes: int
+) -> tuple[str, int]:
+    """Mint a short-lived scoped bearer JWT for a machine client.
+
+    Returns (token, expires_in_seconds). ``token_type='client'`` lets the
+    resource endpoints tell client tokens apart from user tokens.
+    """
+    expire = datetime.now(UTC) + timedelta(minutes=expires_minutes)
+    payload: dict[str, Any] = {
+        "sub": client_id,
+        "token_type": "client",
+        "scope": " ".join(scopes),
+        "exp": expire,
+    }
+    token = jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+    return token, expires_minutes * 60
+
+
+def constant_time_eq(a: str, b: str) -> bool:
+    return secrets.compare_digest(a.encode("utf-8"), b.encode("utf-8"))

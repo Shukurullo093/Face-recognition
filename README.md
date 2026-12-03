@@ -51,6 +51,13 @@ loop free.
 | POST | `/api/v1/faces/search` | viewer | 1:N identification |
 | POST | `/api/v1/faces/import` | admin | Start bulk folder import |
 | GET  | `/api/v1/faces/import/{job_id}` | admin | Import progress |
+| PATCH | `/api/v1/persons/{id}/consent` | operator | Capture / update consent |
+| DELETE | `/api/v1/persons/{id}` | operator | Erase a person (crypto-shred) |
+| POST | `/api/v1/oauth/token` | client | OAuth2 client-credentials → scoped token |
+| POST | `/api/v1/external/search` | scope `identify` | 3rd-party 1:N, top-1 match |
+| POST | `/api/v1/external/enroll` | scope `enroll` | 3rd-party enrollment |
+| *    | `/api/v1/api-keys` | admin | Manage OAuth2 clients (CRUD + rotate) |
+| GET  | `/api/v1/audit/{events,verify,export}` | admin | Tamper-evident audit trail |
 | GET  | `/api/v1/stats` | viewer | Aggregate counts + match rate (dashboard) |
 | GET  | `/api/v1/logs` | viewer | Recent recognition events (dashboard) |
 | GET  | `/api/v1/health`, `/ready` | — | Probes |
@@ -153,8 +160,29 @@ pip install -r requirements.txt        # or a CPU subset
 FR_SKIP_MODELS=1 pytest -q
 ```
 
-## Security
+## Security & privacy (production hardening)
 
-JWT (HS256) auth, three-tier RBAC (admin > operator > viewer), per-IP rate
-limiting (slowapi), full audit trail in `recognition_logs`, non-root container,
-upload size/type validation.
+- **Encryption at rest** — PII (`full_name`, `external_id`, `metadata`) and the
+  biometric face thumbnails are AES-256-GCM encrypted at the application layer
+  (`app/core/crypto.py`); encrypted fields stay searchable via HMAC blind
+  indexes. The 512-D embedding stays plaintext in pgvector (it is the ANN index
+  key and non-invertible) — see **[docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md) §3**.
+  Keys support rotation and are validated at startup.
+- **OAuth2 client-credentials** for 3rd-party access: scoped bearer tokens
+  (`identify` / `enroll`), per-client expiry, revoke, secret rotation, IP
+  allowlist, rate limit and daily quota. `POST /oauth/token` → token → `/external/*`.
+- **Tamper-evident audit trail** (`audit_events`): a SHA-256 hash chain over auth,
+  user/client management, person CRUD, consent, erasure and external access
+  (successes and denials). `GET /audit/verify` detects any edit/delete; `/audit/export`
+  streams NDJSON for SIEM. Every request carries an `X-Request-ID`.
+- **Privacy lifecycle**: consent capture, right-to-erasure (crypto-shred via
+  `DELETE /persons/{id}`), and a retention sweep (`scripts/retention_sweep.py`
+  honouring `DATA_RETENTION_DAYS`).
+- JWT (HS256) auth, three-tier RBAC (admin > operator > viewer), per-IP rate
+  limiting (slowapi), security headers + HSTS, non-root container, upload
+  size/type validation.
+
+Read **[docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md)** for the full audit,
+threat model and the deployer production checklist (TLS, disk encryption, secret
+management). Performance measurements and optimisation roadmap are in
+**[docs/BENCHMARK.md](docs/BENCHMARK.md)**.
