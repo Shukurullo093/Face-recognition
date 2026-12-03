@@ -128,20 +128,23 @@ if have pg_isready; then
   else warn "pg reachable" "pg_isready says $PGHOST:$PGPORT not accepting (may just need to be started)"; fi
 fi
 if have psql; then
-  export PGPASSWORD="$PGPASS"
-  SRV_VER="$(psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDB" -tAc 'SHOW server_version;' 2>/dev/null | tr -d '[:space:]')"
+  # -w = never prompt interactively; connect timeout so the checker can't hang.
+  export PGPASSWORD="$PGPASS" PGCONNECT_TIMEOUT=5
+  psqlq() { psql -w -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDB" -tAc "$1" 2>/dev/null | tr -d '[:space:]'; }
+  SRV_VER="$(psqlq 'SHOW server_version;')"
   if [ -n "$SRV_VER" ]; then
     PG_REACH=1
     SVMAJ="$(echo "$SRV_VER" | cut -d. -f1)"
     [ "$SVMAJ" -ge "$PG_MIN_MAJOR" ] && ok "pg version" "$SRV_VER" || fail "pg version" "$SRV_VER — need >= $PG_MIN_MAJOR"
     # pgvector: is the extension's shared lib installed on the server?
-    AVAIL="$(psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDB" -tAc "SELECT default_version FROM pg_available_extensions WHERE name='vector';" 2>/dev/null | tr -d '[:space:]')"
-    INSTD="$(psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDB" -tAc "SELECT extversion FROM pg_extension WHERE extname='vector';" 2>/dev/null | tr -d '[:space:]')"
+    AVAIL="$(psqlq "SELECT default_version FROM pg_available_extensions WHERE name='vector';")"
+    INSTD="$(psqlq "SELECT extversion FROM pg_extension WHERE extname='vector';")"
     if [ -n "$INSTD" ]; then ok "pgvector" "installed (v$INSTD) in $PGDB"
     elif [ -n "$AVAIL" ]; then warn "pgvector" "available (v$AVAIL) but not yet CREATEd — alembic/migration will enable it"
     else fail "pgvector" "NOT available — install it (e.g. apt install postgresql-${SVMAJ}-pgvector) then CREATE EXTENSION vector"; fi
   else
-    warn "pg auth" "could not query $PGHOST:$PGPORT as $PGUSER (set POSTGRES_PASSWORD / check pg_hba) — pgvector unverified"
+    warn "pg auth" "no non-interactive auth as $PGUSER — set POSTGRES_PASSWORD (env or .env), then verify pgvector manually:"
+    printf "          PGPASSWORD=… psql -h %s -p %s -U %s -d %s -tAc \"SELECT default_version FROM pg_available_extensions WHERE name='vector';\"\n" "$PGHOST" "$PGPORT" "$PGUSER" "$PGDB"
   fi
 else
   warn "psql" "postgresql-client not installed — cannot verify version/pgvector remotely (apt install postgresql-client)"
