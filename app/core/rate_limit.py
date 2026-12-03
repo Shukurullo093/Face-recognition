@@ -25,11 +25,26 @@ log = get_logger(__name__)
 
 # Global per-IP limiter. With a Redis storage_uri slowapi shares the window
 # across workers; None falls back to its in-memory storage.
+#
+# Unlike our per-key limiters, slowapi's Limiter does NOT fail open when its
+# storage backend is unreachable: it connects lazily on the first request and
+# the resulting ConnectionError bubbles into slowapi's handler, which expects a
+# RateLimitExceeded (reads `exc.detail`) and so raises AttributeError -> HTTP
+# 500 on every request. We therefore hand slowapi the Redis URI only when Redis
+# actually answers a ping (get_redis() does that and caches the result); if
+# REDIS_URL is set but unreachable we fall back to in-memory storage, matching
+# the per-key limiters below instead of crash-serving every request.
+_redis_storage_uri = settings.REDIS_URL if (settings.REDIS_URL and get_redis() is not None) else None
+if settings.REDIS_URL and _redis_storage_uri is None:
+    log.warning(
+        "slowapi_redis_unreachable_using_in_memory",
+        hint="per-IP rate limit is per-worker only; run a single worker or fix REDIS_URL",
+    )
 limiter = Limiter(
     key_func=get_remote_address,
     default_limits=[settings.RATE_LIMIT],
     headers_enabled=True,
-    storage_uri=settings.REDIS_URL or None,
+    storage_uri=_redis_storage_uri,
 )
 
 
