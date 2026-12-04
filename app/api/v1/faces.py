@@ -22,8 +22,10 @@ import numpy as np
 
 from app.api.deps import (
     BulkImportServiceDep,
+    CurrentUser,
     DBDep,
     RecognitionServiceDep,
+    RequestContextDep,
     enforce_enroll_rate_limit,
     require_admin,
     require_operator,
@@ -31,8 +33,11 @@ from app.api.deps import (
 )
 from app.core.rate_limit import exempt_from_global_limit
 from app.core.exceptions import EntityNotFoundError, InvalidImageError
+from app.models.audit_event import ActorType, AuditOutcome
 from app.repositories.face_repo import FaceRepository
+from app.schemas.common import BulkDeleteResult
 from app.schemas.face import (
+    FaceBulkDeleteFilter,
     FaceGalleryItem,
     FaceRegisterResponse,
     ImportJobStatus,
@@ -40,6 +45,7 @@ from app.schemas.face import (
     SearchResponse,
     VerifyResponse,
 )
+from app.services import audit_service
 from app.services.job_store import job_store
 
 router = APIRouter(prefix="/faces", tags=["faces"])
@@ -168,6 +174,70 @@ async def delete_face(face_id: uuid.UUID, db: DBDep) -> None:
     if face is None:
         raise EntityNotFoundError(f"Face {face_id} not found")
     await repo.delete(face)
+
+
+@router.post(
+    "/bulk-delete/preview",
+    response_model=BulkDeleteResult,
+    dependencies=[Depends(require_admin)],
+    summary="Preview a filtered bulk delete: how many faces match",
+)
+async def preview_bulk_delete_faces(
+    filters: FaceBulkDeleteFilter,
+    db: DBDep,
+) -> BulkDeleteResult:
+    repo = FaceRepository(db)
+    conds = repo._bulk_conditions(
+        face_ids=filters.face_ids,
+        person_ids=filters.person_ids,
+        created_before=filters.created_before,
+        created_after=filters.created_after,
+        consent_status=filters.consent_status,
+        is_active=filters.is_active,
+    )
+    matched = await repo.count_matching(conds)
+    return BulkDeleteResult(matched=matched, deleted=0, faces_affected=matched, dry_run=True)
+
+
+@router.post(
+    "/bulk-delete",
+    response_model=BulkDeleteResult,
+    dependencies=[Depends(require_admin)],
+    summary="Hard-delete all faces matching the filter (owning persons untouched)",
+)
+async def bulk_delete_faces(
+    filters: FaceBulkDeleteFilter,
+    db: DBDep,
+    user: CurrentUser,
+    ctx: RequestContextDep,
+) -> BulkDeleteResult:
+    repo = FaceRepository(db)
+    conds = repo._bulk_conditions(
+        face_ids=filters.face_ids,
+        person_ids=filters.person_ids,
+        created_before=filters.created_before,
+        created_after=filters.created_after,
+        consent_status=filters.consent_status,
+        is_active=filters.is_active,
+    )
+    deleted = await repo.bulk_delete(conds)
+    await audit_service.record(
+        action="face.bulk_delete",
+        outcome=AuditOutcome.SUCCESS,
+        actor_type=ActorType.USER,
+        actor_id=user.sub,
+        actor_role=user.role.value,
+        resource_type="face",
+        resource_id=None,
+        client_ip=ctx.client_ip,
+        request_id=ctx.request_id,
+        user_agent=ctx.user_agent,
+        metadata={
+            "filter": filters.model_dump(mode="json", exclude_none=True),
+            "faces_deleted": deleted,
+        },
+    )
+    return BulkDeleteResult(matched=deleted, deleted=deleted, faces_affected=deleted, dry_run=False)
 
 
 @router.post(

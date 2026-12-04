@@ -10,6 +10,23 @@ class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class BulkDeleteResult(BaseModel):
+    """Outcome of a filtered bulk delete (or its preview).
+
+    ``matched``       — primary rows (persons or faces) the filter selects.
+    ``deleted``       — primary rows actually removed (0 on a preview / dry run).
+    ``faces_affected``— faces removed, or to be removed: equals ``matched`` for a
+                        face delete, and the number of cascaded faces for a
+                        person delete (``None`` when not computed).
+    ``dry_run``       — True when this was a preview that changed nothing.
+    """
+
+    matched: int
+    deleted: int
+    faces_affected: int | None = None
+    dry_run: bool
+
+
 class BoundingBox(BaseModel):
     x1: float
     y1: float

@@ -145,6 +145,91 @@ function confirmDanger(message) {
 }
 
 // ============================================================================
+// BULK DELETE — filtered hard-delete for persons or faces (admin only)
+// ============================================================================
+function readBulkFilter(body, isPerson) {
+  const f = {};
+  const active = body.querySelector('#bdActive').value;
+  if (active) f.is_active = active === 'true';
+  const consent = [...body.querySelectorAll('.bdConsent:checked')].map((c) => c.value);
+  if (consent.length) f.consent_status = consent;
+  const after = body.querySelector('#bdAfter').value;
+  const before = body.querySelector('#bdBefore').value;
+  if (after) f.created_after = after + 'T00:00:00Z';
+  if (before) f.created_before = before + 'T00:00:00Z';
+  if (!isPerson) {
+    const pid = body.querySelector('#bdPerson')?.value;
+    if (pid) f.person_ids = [pid];
+  }
+  return Object.keys(f).length ? f : null;
+}
+
+async function openBulkDelete(kind, onDone) {
+  const isPerson = kind === 'person';
+  const base = isPerson ? '/persons' : '/faces';
+  const noun = isPerson ? 'person' : 'face';
+  let personOpts = '<option value="">— any person —</option>';
+  if (!isPerson) {
+    try {
+      const ppl = await api('/persons?limit=500');
+      personOpts += ppl.map((p) => `<option value="${p.id}">${esc(p.full_name)}</option>`).join('');
+    } catch { /* leave 'any person' only */ }
+  }
+  const consentBoxes = ['granted', 'withheld', 'withdrawn', 'unknown'].map((c) =>
+    `<label style="display:flex;align-items:center;gap:6px;flex:none;cursor:pointer;font-family:var(--mono);font-size:12px">
+       <input type="checkbox" value="${c}" class="bdConsent" style="width:auto"> ${c}</label>`).join('');
+  const form = `
+    <p class="kicker" style="margin-bottom:14px">Hard delete — rows are removed permanently (not crypto-shred).
+      ${isPerson ? 'Deleting a person also removes all their enrolled faces.' : 'The owning persons are kept.'}
+      This cannot be undone.</p>
+    ${!isPerson ? `<div class="form-row"><label>Person</label><select id="bdPerson">${personOpts}</select></div>` : ''}
+    <div class="form-row"><label>Status</label>
+      <select id="bdActive">
+        <option value="">any</option>
+        <option value="true">active only</option>
+        <option value="false">inactive only</option>
+      </select></div>
+    <div class="form-row"><label>Consent — match any checked</label>
+      <div style="display:flex;gap:18px;flex-wrap:wrap">${consentBoxes}</div></div>
+    <div class="form-row"><label>Created on / after</label><input type="date" id="bdAfter"></div>
+    <div class="form-row"><label>Created before</label><input type="date" id="bdBefore"></div>
+    <div id="bdPreview" style="margin-top:12px;font-family:var(--mono);font-size:12.5px;color:var(--muted)">No preview yet — set filters, then Preview.</div>`;
+
+  const body = await modal(`Bulk delete ${noun}s`, form, {
+    okText: `Delete matching ${noun}s…`,
+    onMount: (b) => {
+      const out = b.querySelector('#bdPreview');
+      const btn = el('<button class="btn sm ghost" style="margin-top:2px">Preview count</button>');
+      out.before(btn);
+      btn.onclick = async () => {
+        const f = readBulkFilter(b, isPerson);
+        if (!f) { out.textContent = 'Add at least one filter criterion.'; return; }
+        out.innerHTML = '<span class="spin"></span> counting…';
+        try {
+          const pv = await api(`${base}/bulk-delete/preview`, { method: 'POST', body: f });
+          out.innerHTML = `<b class="accent">${pv.matched}</b> ${noun}(s) match`
+            + (isPerson ? ` · <b>${pv.faces_affected}</b> face(s) would cascade-delete.` : '.');
+        } catch (e) { out.textContent = '⚠ ' + e.message; }
+      };
+    },
+  });
+  if (!body) return;                                   // cancelled
+  const f = readBulkFilter(body, isPerson);
+  if (!f) return toast('No filter', 'Set at least one filter criterion', 'err');
+  let pv;
+  try { pv = await api(`${base}/bulk-delete/preview`, { method: 'POST', body: f }); }
+  catch (e) { return toast('Preview failed', e.message, 'err'); }
+  if (!pv.matched) return toast('Nothing matches', `No ${noun}s match that filter`, 'ok');
+  const extra = isPerson ? `\n…and ${pv.faces_affected} enrolled face(s) via cascade` : '';
+  if (!await confirmDanger(`Permanently hard-delete ${pv.matched} ${noun}(s)${extra}?\n\nThis is NOT crypto-shred — the rows are physically removed. This cannot be undone.`)) return;
+  try {
+    const res = await api(`${base}/bulk-delete`, { method: 'POST', body: f });
+    toast('Deleted', `${res.deleted} ${noun}(s)` + (isPerson ? `, ${res.faces_affected} face(s)` : ''));
+    if (onDone) onDone();
+  } catch (e) { toast('Delete failed', e.message, 'err'); }
+}
+
+// ============================================================================
 // AUTH
 // ============================================================================
 $('#authForm').addEventListener('submit', async (e) => {
@@ -779,11 +864,12 @@ VIEWS.persons = { title: 'Persons', render: async (root) => {
           <button class="btn primary" id="pAdd">+ Register Person</button>
         </div></div>` : ''}
       <div class="panel"><div class="brackets"><span></span><span></span><span></span><span></span></div>
-        <div class="panel-head"><h3>Identity Gallery</h3><button class="btn sm ghost" id="pRefresh">↻</button></div>
+        <div class="panel-head"><h3>Identity Gallery</h3><div class="inline" style="flex:none">${can('admin') ? '<button class="btn sm ghost danger" id="pBulk">⌦ Bulk delete</button>' : ''}<button class="btn sm ghost" id="pRefresh">↻</button></div></div>
         <div class="panel-body" id="pList"><div class="empty"><span class="spin"></span></div></div>
       </div>
     </div>`;
   if (can('operator')) $('#pAdd').addEventListener('click', addPerson);
+  if (can('admin')) $('#pBulk', root)?.addEventListener('click', () => openBulkDelete('person', loadPersons));
   $('#pRefresh').addEventListener('click', loadPersons);
   loadPersons();
 
@@ -883,7 +969,7 @@ VIEWS.gallery = { title: 'Face Gallery', render: async (root) => {
     <div class="gallery-cols stagger">
       <div class="panel">
         <div class="brackets"><span></span><span></span><span></span><span></span></div>
-        <div class="panel-head"><h3>Enrolled Faces</h3><button class="btn sm ghost" id="gRefresh">↻ Refresh</button></div>
+        <div class="panel-head"><h3>Enrolled Faces</h3><div class="inline" style="flex:none">${can('admin') ? '<button class="btn sm ghost danger" id="gBulk">⌦ Bulk delete</button>' : ''}<button class="btn sm ghost" id="gRefresh">↻ Refresh</button></div></div>
         <div class="panel-body" id="gGrid"><div class="empty"><span class="spin"></span></div></div>
         <div class="pager" id="gPager"></div>
       </div>
@@ -893,6 +979,7 @@ VIEWS.gallery = { title: 'Face Gallery', render: async (root) => {
       </div>
     </div>`;
   $('#gRefresh', root).addEventListener('click', () => load(page));
+  if (can('admin')) $('#gBulk', root)?.addEventListener('click', () => openBulkDelete('face', () => load(0)));
   let faces = [];
   const PAGE_SIZE = 60;          // backend caps /faces?limit at 60
   let page = 0;                  // 0-based current page

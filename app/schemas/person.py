@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.models.person import ConsentStatus
 from app.schemas.common import ORMModel
@@ -48,3 +48,44 @@ class ConsentUpdate(BaseModel):
 
     consent_status: ConsentStatus
     consent_reference: str | None = Field(default=None, max_length=255)
+
+
+class PersonBulkDeleteFilter(BaseModel):
+    """Criteria for a filtered bulk *hard* delete of persons (cascades to faces).
+
+    At least one criterion must be set — an all-empty filter is rejected so the
+    endpoint can never silently mean "delete every person". Criteria combine
+    with AND; ``consent_status`` and ``person_ids`` are match-any within
+    themselves.
+    """
+
+    person_ids: list[uuid.UUID] | None = Field(
+        default=None, description="Delete exactly these persons (match-any)."
+    )
+    created_before: datetime | None = Field(
+        default=None, description="Only persons created strictly before this time."
+    )
+    created_after: datetime | None = Field(
+        default=None, description="Only persons created at or after this time."
+    )
+    consent_status: list[ConsentStatus] | None = Field(
+        default=None, description="Only persons whose consent is one of these."
+    )
+    is_active: bool | None = Field(
+        default=None, description="Only active (true) or only inactive (false) persons."
+    )
+
+    @model_validator(mode="after")
+    def _require_at_least_one(self) -> "PersonBulkDeleteFilter":
+        if not any(
+            v not in (None, [])
+            for v in (
+                self.person_ids,
+                self.created_before,
+                self.created_after,
+                self.consent_status,
+                self.is_active,
+            )
+        ):
+            raise ValueError("at least one filter criterion is required")
+        return self

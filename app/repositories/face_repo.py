@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 
-from sqlalchemy import func, select, text
+from sqlalchemy import ColumnElement, delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import decrypt
 from app.models.face import Face
-from app.models.person import Person
+from app.models.person import ConsentStatus, Person
 from app.repositories.base import BaseRepository
 
 
@@ -130,3 +131,50 @@ class FaceRepository(BaseRepository[Face]):
         if person_id is not None:
             stmt = stmt.where(Face.person_id == person_id)
         return await self.session.scalar(stmt) or 0
+
+    # ---------------- Filtered bulk delete ----------------
+    @staticmethod
+    def _bulk_conditions(
+        *,
+        face_ids: list[uuid.UUID] | None,
+        person_ids: list[uuid.UUID] | None,
+        created_before: datetime | None,
+        created_after: datetime | None,
+        consent_status: list[ConsentStatus] | None,
+        is_active: bool | None,
+    ) -> list[ColumnElement[bool]]:
+        """Build the AND-combined WHERE conditions for a face bulk delete.
+
+        ``consent_status`` filters by the owning person's consent via a subquery,
+        so no join is needed on the DELETE statement.
+        """
+        conds: list[ColumnElement[bool]] = []
+        if face_ids:
+            conds.append(Face.id.in_(face_ids))
+        if person_ids:
+            conds.append(Face.person_id.in_(person_ids))
+        if created_before is not None:
+            conds.append(Face.created_at < created_before)
+        if created_after is not None:
+            conds.append(Face.created_at >= created_after)
+        if consent_status:
+            conds.append(
+                Face.person_id.in_(
+                    select(Person.id).where(Person.consent_status.in_(consent_status))
+                )
+            )
+        if is_active is not None:
+            conds.append(Face.is_active.is_(is_active))
+        return conds
+
+    async def count_matching(self, conds: list[ColumnElement[bool]]) -> int:
+        stmt = select(func.count()).select_from(Face).where(*conds)
+        return await self.session.scalar(stmt) or 0
+
+    async def bulk_delete(self, conds: list[ColumnElement[bool]]) -> int:
+        """Hard-delete every face matching ``conds`` (owning persons untouched).
+        Returns the number of faces removed."""
+        stmt = delete(Face).where(*conds).execution_options(synchronize_session=False)
+        result = await self.session.execute(stmt)
+        await self.session.flush()
+        return result.rowcount or 0

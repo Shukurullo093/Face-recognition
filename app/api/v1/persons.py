@@ -13,6 +13,7 @@ from app.api.deps import (
     PrivacyServiceDep,
     RequestContextDep,
     SettingsDep,
+    require_admin,
     require_operator,
     require_viewer,
 )
@@ -20,8 +21,10 @@ from app.core.exceptions import EntityConflictError, EntityNotFoundError
 from app.models.audit_event import ActorType, AuditOutcome
 from app.models.person import Person
 from app.repositories.person_repo import PersonRepository
+from app.schemas.common import BulkDeleteResult
 from app.schemas.person import (
     ConsentUpdate,
+    PersonBulkDeleteFilter,
     PersonCreate,
     PersonRead,
     PersonUpdate,
@@ -166,3 +169,69 @@ async def update_consent(
 )
 async def delete_person(person_id: uuid.UUID, privacy: PrivacyServiceDep) -> None:
     await privacy.erase_person(person_id, reason="manual")
+
+
+@router.post(
+    "/bulk-delete/preview",
+    response_model=BulkDeleteResult,
+    dependencies=[Depends(require_admin)],
+    summary="Preview a filtered bulk delete: how many persons (and faces) match",
+)
+async def preview_bulk_delete_persons(
+    filters: PersonBulkDeleteFilter,
+    db: DBDep,
+) -> BulkDeleteResult:
+    repo = PersonRepository(db)
+    conds = repo._bulk_conditions(
+        person_ids=filters.person_ids,
+        created_before=filters.created_before,
+        created_after=filters.created_after,
+        consent_status=filters.consent_status,
+        is_active=filters.is_active,
+    )
+    matched = await repo.count_matching(conds)
+    faces = await repo.count_faces_of_matching(conds)
+    return BulkDeleteResult(matched=matched, deleted=0, faces_affected=faces, dry_run=True)
+
+
+@router.post(
+    "/bulk-delete",
+    response_model=BulkDeleteResult,
+    dependencies=[Depends(require_admin)],
+    summary="Hard-delete all persons matching the filter (cascades to their faces)",
+)
+async def bulk_delete_persons(
+    filters: PersonBulkDeleteFilter,
+    db: DBDep,
+    user: CurrentUser,
+    ctx: RequestContextDep,
+) -> BulkDeleteResult:
+    repo = PersonRepository(db)
+    conds = repo._bulk_conditions(
+        person_ids=filters.person_ids,
+        created_before=filters.created_before,
+        created_after=filters.created_after,
+        consent_status=filters.consent_status,
+        is_active=filters.is_active,
+    )
+    # Count cascading faces BEFORE the delete removes them, for the audit trail.
+    faces = await repo.count_faces_of_matching(conds)
+    deleted = await repo.bulk_delete(conds)
+    await audit_service.record(
+        action="person.bulk_delete",
+        outcome=AuditOutcome.SUCCESS,
+        actor_type=ActorType.USER,
+        actor_id=user.sub,
+        actor_role=user.role.value,
+        resource_type="person",
+        resource_id=None,
+        client_ip=ctx.client_ip,
+        request_id=ctx.request_id,
+        user_agent=ctx.user_agent,
+        metadata={
+            "filter": filters.model_dump(mode="json", exclude_none=True),
+            "persons_deleted": deleted,
+            "faces_cascaded": faces,
+        },
+    )
+    return BulkDeleteResult(matched=deleted, deleted=deleted, faces_affected=faces, dry_run=False)

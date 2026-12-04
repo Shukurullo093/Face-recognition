@@ -4,8 +4,9 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
+from app.models.person import ConsentStatus
 from app.schemas.common import BoundingBox, ORMModel
 
 
@@ -78,6 +79,50 @@ class ImportRequest(BaseModel):
         default=True,
         description="If true each subdirectory becomes a Person (full_name = dir name)",
     )
+
+
+class FaceBulkDeleteFilter(BaseModel):
+    """Criteria for a filtered bulk *hard* delete of faces (the face rows only;
+    the owning persons stay). At least one criterion must be set. Criteria
+    combine with AND; ``consent_status``, ``face_ids`` and ``person_ids`` are
+    match-any within themselves. ``consent_status`` filters by the owning
+    person's consent.
+    """
+
+    face_ids: list[uuid.UUID] | None = Field(
+        default=None, description="Delete exactly these faces (match-any)."
+    )
+    person_ids: list[uuid.UUID] | None = Field(
+        default=None, description="Only faces belonging to these persons (match-any)."
+    )
+    created_before: datetime | None = Field(
+        default=None, description="Only faces created strictly before this time."
+    )
+    created_after: datetime | None = Field(
+        default=None, description="Only faces created at or after this time."
+    )
+    consent_status: list[ConsentStatus] | None = Field(
+        default=None, description="Only faces whose owning person's consent is one of these."
+    )
+    is_active: bool | None = Field(
+        default=None, description="Only active (true) or only inactive (false) faces."
+    )
+
+    @model_validator(mode="after")
+    def _require_at_least_one(self) -> "FaceBulkDeleteFilter":
+        if not any(
+            v not in (None, [])
+            for v in (
+                self.face_ids,
+                self.person_ids,
+                self.created_before,
+                self.created_after,
+                self.consent_status,
+                self.is_active,
+            )
+        ):
+            raise ValueError("at least one filter criterion is required")
+        return self
 
 
 class ImportJobStatus(BaseModel):
