@@ -109,7 +109,10 @@ async def list_persons(
 )
 async def get_person(person_id: uuid.UUID, db: DBDep) -> Person:
     person = await PersonRepository(db).get(person_id)
-    if person is None:
+    # An erased person is a non-identifying tombstone kept only for audit
+    # references; it is hidden from the listing, so GET must 404 too (otherwise
+    # the "right to be forgotten" record stays individually fetchable).
+    if person is None or person.deleted_at is not None:
         raise EntityNotFoundError(f"Person {person_id} not found")
     return person
 
